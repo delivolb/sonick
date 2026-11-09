@@ -361,6 +361,10 @@ async function renderShipments() {
             </select>
             <button class="btn btn-primary btn-sm" onclick="applyBulkStatus()" style="white-space:nowrap;">${t('applyBtn')}</button>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;">
+            <select id="bulk-driver-select" class="form-select" style="height:32px;padding:4px 10px;font-size:0.8rem;min-width:150px;"></select>
+            <button class="btn btn-primary btn-sm" onclick="assignSelectedToDriver()" style="white-space:nowrap;">${t('assignBtn')}</button>
+          </div>
         </div>` : ''}
       </div>
       ${can('canArchive')  ? `<button class="btn btn-secondary btn-sm" onclick="archiveFilteredShipments()">${t('archiveGroupBtn')}</button>` : ''}
@@ -674,7 +678,7 @@ async function bulkAssignOrders() {
 }
 
 /** Commit the driver/contractor update for a set of shipments (no conflicts to resolve). */
-async function _applyBulkAssign(ships, updates, notFound) {
+async function _applyBulkAssign(ships, updates, notFound, opts = {}) {
   if (!ships.length) {
     if (notFound.length) toast(`${t('noMatchingOrders')}: ${notFound.join(', ')}`, 'error');
     return;
@@ -693,6 +697,11 @@ async function _applyBulkAssign(ships, updates, notFound) {
     const msg = `${ships.length} ${t('ordersAssignedLabel')}` +
       (notFound.length ? ` — ${t('notFoundLabel')}: ${notFound.join(', ')}` : '');
     toast(msg, 'success');
+    if (opts.fromSelection) {
+      window._selectedShipIds = new Set();
+      await refreshShipmentsData();
+      return;
+    }
     document.getElementById('ba-shipnums').value = '';
     await refreshShipmentsData();
     document.getElementById('ba-shipnums')?.focus();
@@ -706,8 +715,8 @@ let _reassignState = null; // { nonConflicts, conflicts, notFound, updates }
 /** Open the confirmation modal listing every shipment whose existing driver/contractor
  *  would be overwritten, each with its own checkbox (checked by default), plus a plain
  *  warning line for any order numbers that don't exist at all. */
-function openReassignConfirmModal(nonConflicts, conflicts, notFound, updates) {
-  _reassignState = { nonConflicts, conflicts, notFound, updates };
+function openReassignConfirmModal(nonConflicts, conflicts, notFound, updates, opts = {}) {
+  _reassignState = { nonConflicts, conflicts, notFound, updates, opts };
 
   document.getElementById('reassign-confirm-title').textContent = t('reassignConfirmTitle');
   document.getElementById('reassign-confirm-intro').textContent = t('reassignConfirmIntro');
@@ -759,7 +768,7 @@ function toggleReassignSelectAll(checked) {
  *  conflicting orders are still checked in the confirmation modal. */
 async function confirmBulkReassign() {
   if (!_reassignState) return;
-  const { nonConflicts, conflicts, notFound, updates } = _reassignState;
+  const { nonConflicts, conflicts, notFound, updates, opts } = _reassignState;
 
   const checkedIds = new Set(
     [...document.querySelectorAll('.reassign-order-check:checked')].map(cb => cb.dataset.id)
@@ -770,7 +779,7 @@ async function confirmBulkReassign() {
   closeModal('modal-reassign-confirm');
   _reassignState = null;
 
-  await _applyBulkAssign(toApply, updates, notFound);
+  await _applyBulkAssign(toApply, updates, notFound, opts || {});
 }
 
 /** Build the "Total $ | L.L. total | Profit | Amount Due [| Withdrawn]" summary line as
@@ -1003,8 +1012,46 @@ function updateShipSelectionUI() {
   const n = window._selectedShipIds.size;
   const bar = document.getElementById('ship-bulk-status-bar');
   if (bar) bar.style.display = n > 0 ? 'flex' : 'none';
+  if (n > 0) fillBulkDriverSelect();
   const countEl = document.getElementById('bulk-status-count');
   if (countEl) countEl.textContent = `${n} ${t('selectedLabel')}`;
+}
+
+/** (Re)build the driver dropdown in the bulk bar from the current drivers cache (active
+ *  drivers only), keeping whatever driver was already chosen. */
+function fillBulkDriverSelect() {
+  const sel = document.getElementById('bulk-driver-select');
+  if (!sel) return;
+  const prev = sel.value;
+  const drivers = (typeof drivers_cache !== 'undefined' ? drivers_cache : []).filter(d => d.active !== false);
+  sel.innerHTML = `<option value="">${esc(t('bulkChooseDriver'))}</option>` +
+    drivers.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  if (prev && drivers.some(d => d.id === prev)) sel.value = prev;
+}
+
+/** Assign every checked shipment to the driver chosen in the bulk bar. Uses the same
+ *  rules as the Bulk Assign bar: clears any contractor, sets the driver's own delivery
+ *  cost, and asks for confirmation before overwriting a different existing driver/contractor. */
+function assignSelectedToDriver() {
+  const ids = [...(window._selectedShipIds || [])];
+  if (!ids.length) return;
+  const driverId = document.getElementById('bulk-driver-select')?.value;
+  if (!driverId) { toast(t('bulkChooseDriverFirst'), 'error'); return; }
+  const driver = drivers_cache.find(d => d.id === driverId);
+  if (!driver) return;
+
+  const updates = {
+    driverId: driver.id, driverName: driver.name, driverDeliveryCost: driver.deliveryCost || 0,
+    contractorId: '', contractorName: '', contractorDeliveryCost: 0,
+  };
+
+  const allShips = window._allShips || [];
+  const ships = ids.map(id => allShips.find(x => x.id === id)).filter(Boolean);
+  const conflicts    = ships.filter(s => (s.driverId && s.driverId !== driver.id) || s.contractorId);
+  const nonConflicts = ships.filter(s => !conflicts.includes(s));
+
+  if (!conflicts.length) { _applyBulkAssign(nonConflicts, updates, [], { fromSelection: true }); return; }
+  openReassignConfirmModal(nonConflicts, conflicts, [], updates, { fromSelection: true });
 }
 
 /** Apply the status chosen in the bulk-status-bar select to every selected shipment.
@@ -5279,7 +5326,7 @@ async function createBackup() {
     const payload = {
       _sonickBackup: true,
       exportedAt: new Date().toISOString(),
-      appVersion: '2.0.1-web',
+      appVersion: '2.0.2-web',
       collections
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
