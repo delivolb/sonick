@@ -123,7 +123,7 @@ async function fetchShipmentsFromDB() {
   let ships = [];
   try {
     if (db) {
-      const snap = await db.collection('sonick_shipments').orderBy('createdAt', 'desc').limit(500).get();
+      const snap = await db.collection('sonick_shipments').orderBy('createdAt', 'desc').get();
       ships = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       backfillMissingOrderTypes('sonick_shipments', ships);
     }
@@ -180,7 +180,7 @@ function refreshKnownAddressesDatalist() {
 function subscribeShipments(onData) {
   if (_shipmentsUnsub) { _shipmentsUnsub(); _shipmentsUnsub = null; }
   if (!db) { onData(getDemoShipments()); return; }
-  _shipmentsUnsub = db.collection('sonick_shipments').orderBy('createdAt', 'desc').limit(500)
+  _shipmentsUnsub = db.collection('sonick_shipments').orderBy('createdAt', 'desc')
     .onSnapshot(
       snap => {
         const ships = sortShipsByActivity(snap.docs.map(d => ({ id: d.id, ...d.data() })));
@@ -5018,7 +5018,7 @@ async function renderSettings() {
   </div>
   <div class="settings-section">
     <div class="settings-section-title">ℹ️ ${esc(t('systemInfoTitle'))}</div>
-    <div class="settings-row"><div class="settings-row-label">${esc(t('versionLabel'))}</div><span style="color:var(--text-3);font-family:var(--mono);">2.0.1-web</span></div>
+    <div class="settings-row"><div class="settings-row-label">${esc(t('versionLabel'))}</div><span style="color:var(--text-3);font-family:var(--mono);">2.0.3-web</span></div>
     <div class="settings-row"><div class="settings-row-label">${esc(t('firebaseProjectLabel'))}</div><span style="color:var(--text-3);font-family:var(--mono);">${firebaseConfig.projectId||esc(t('notConfiguredText'))}</span></div>
     <div class="settings-row"><div class="settings-row-label">${esc(t('userIdLabel'))}</div><span style="color:var(--text-3);font-family:var(--mono);font-size:11px;">${currentUser?.uid||'—'}</span></div>
   </div>`;

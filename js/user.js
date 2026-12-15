@@ -254,7 +254,7 @@ function normalizeOrderType(rows) {
 
 function subscribeOrders() {
   if (_ordersUnsub) { _ordersUnsub(); _ordersUnsub = null; }
-  _ordersUnsub = db.collection('sonick_shipments').orderBy('createdAt', 'desc').limit(500)
+  _ordersUnsub = db.collection('sonick_shipments').orderBy('createdAt', 'desc')
     .onSnapshot(snap => {
       allOrders = normalizeOrderType(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       const countEl = document.getElementById('tab-orders-count');
