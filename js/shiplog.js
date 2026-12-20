@@ -392,6 +392,18 @@ async function loadShipLog() {
       users.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
     if (users.some(([id]) => id === prev)) userSel.value = prev;
   }
+
+  // Action / Field dropdowns: only offer values that appear in the loaded records.
+  if (typeof syncFilterSelect === 'function') {
+    const actionLabels = { update: t('shipLogActionUpdate'), delete: t('shipLogActionDelete') };
+    const actions = new Set(rows.map(r => r.action));
+    syncFilterSelect(document.getElementById('sl-action'), t('shipLogAllActions'),
+      Object.keys(actionLabels).filter(a => actions.has(a)).map(a => ({ value: a, label: actionLabels[a] })));
+    const fields = new Set();
+    rows.forEach(r => { if (r.action === 'update') (r.changes || []).forEach(c => fields.add(c.field)); });
+    syncFilterSelect(document.getElementById('sl-field'), t('shipLogAllFields'),
+      Object.keys(SHIPLOG_FIELDS).filter(f => fields.has(f)).map(f => ({ value: f, label: t(SHIPLOG_FIELDS[f]) })));
+  }
   filterShipLog();
 }
 

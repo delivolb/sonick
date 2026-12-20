@@ -1,0 +1,153 @@
+rules_version = '2';
+
+// Sonick Delivery System — Firestore Security Rules
+//
+// HOW TO APPLY:
+//   Firebase Console → your project (sonick-1e7a9) → Firestore Database
+//   → Rules tab → paste this whole file in → Publish.
+//
+// THREE KINDS OF SIGNED-IN ACCOUNT:
+//   1. Staff  — has a document at sonick_users/{uid}.
+//      role == 'admin' / 'manager' → full access as before.
+//      role == 'custom' → access is instead governed by that doc's
+//        customPermissions map (e.g. canManageCompanies, canDeleteShipments).
+//        A custom-role user with a permission NOT set to true is denied,
+//        exactly like before — this just gives 'custom' roles a path to
+//        be granted access at all, which they previously never had.
+//   2. Driver — has a document at sonick_drivers/{uid}. Narrow account
+//      type for the driver portal (driver.html): can only read their own
+//      profile, and read/update the `status` field (+ timestamp/note) on
+//      shipments assigned to them. Never companies/drivers/users/settings.
+//
+//   IMPORTANT: for driver separation to work, every portal-enabled driver's
+//   Firestore document ID must equal their Firebase Auth UID. The app's
+//   "Grant Portal Access" flow does this automatically — never rename a
+//   driver document's ID by hand.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+
+    // A "staff" account is any signed-in user with a sonick_users profile.
+    function isStaff() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/sonick_users/$(request.auth.uid));
+    }
+    function myData() {
+      return get(/databases/$(database)/documents/sonick_users/$(request.auth.uid)).data;
+    }
+    function myRole() { return myData().role; }
+    function isAdmin()   { return isStaff() && myRole() == 'admin'; }
+    function isManager() { return isStaff() && (myRole() == 'admin' || myRole() == 'manager'); }
+
+    // A 'custom' role's access comes from its customPermissions map instead
+    // of admin/manager. .get(key, default) means a missing map or missing
+    // key just resolves to false/{} rather than throwing an error.
+    function myPerms() { return myData().get('customPermissions', {}); }
+    function hasPerm(p) {
+      return isStaff() && myRole() == 'custom' && myPerms().get(p, false) == true;
+    }
+    // Convenience: manager/admin OR a custom role with the matching permission.
+    function canDo(p) { return isManager() || hasPerm(p); }
+
+    // A "driver" account is any signed-in user with a sonick_drivers
+    // profile whose document ID equals their own uid.
+    function isDriver() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/sonick_drivers/$(request.auth.uid));
+    }
+    function myDriverDoc() {
+      return get(/databases/$(database)/documents/sonick_drivers/$(request.auth.uid)).data;
+    }
+    function isActiveDriver() { return isDriver() && myDriverDoc().active != false; }
+
+    // ── Users (staff accounts) ─────────────────────────────
+    match /sonick_users/{userId} {
+      allow read:   if isStaff();
+      allow update: if isStaff() && (request.auth.uid == userId || isAdmin());
+      allow create, delete: if isAdmin() || hasPerm('canManageUsers');
+    }
+
+    // ── Drivers ─────────────────────────────────────────────
+    match /sonick_drivers/{driverId} {
+      allow read:  if isStaff() || (isDriver() && request.auth.uid == driverId);
+      allow write: if canDo('canManageDrivers');
+    }
+
+    // ── Shipments ───────────────────────────────────────────
+    match /sonick_shipments/{shipId} {
+      allow read: if isStaff() ||
+        (isActiveDriver() && resource.data.driverId == request.auth.uid);
+      allow create: if isStaff() && (isManager() || hasPerm('canCreateShipments'));
+      allow update: if (isStaff() && (isManager() || hasPerm('canEditShipments'))) || (
+        isActiveDriver() &&
+        resource.data.driverId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'updatedAt', 'driverNote'])
+      );
+      allow delete: if canDo('canDeleteShipments');
+    }
+
+    // ── Shipment change log (audit trail) ──────────────────
+    //    Any staff user may ADD a record, but only as themselves (userId must be
+    //    their own uid). Records can never be edited, so the history can't be
+    //    rewritten. Only admins (or custom roles with canManageUsers) can read it,
+    //    and ONLY the Admin role can delete records (clear history).
+    match /sonick_shipment_logs/{logId} {
+      allow read:   if isAdmin() || hasPerm('canManageUsers');
+      allow create: if isStaff() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isAdmin();
+      allow update: if false;
+    }
+
+    // ── Archive (read-only for drivers, their own records only) ──
+    match /sonick_archive/{shipId} {
+      allow read: if isStaff() ||
+        (isActiveDriver() && resource.data.driverId == request.auth.uid);
+      allow write: if canDo('canArchive');
+    }
+
+    // ── Meta (internal maintained counters, e.g. archive count — staff-managed) ──
+    match /sonick_meta/{id} {
+      allow read:  if isStaff();
+      allow write: if isManager();
+    }
+
+    // ── Companies / Contractors / Bill types (reference data) ──
+    match /sonick_companies/{id}    { allow read: if isStaff(); allow write: if canDo('canManageCompanies'); }
+    match /sonick_contractors/{id}  { allow read: if isStaff(); allow write: if canDo('canManageContractors'); }
+    match /sonick_billtypes/{id}    { allow read: if isStaff(); allow write: if isManager(); }
+
+    // ── Payments (Debts & Payments page — staff only) ──────
+    match /sonick_payments/{id} {
+      allow read:   if isStaff();
+      allow create: if isStaff();
+      allow update, delete: if isManager();
+    }
+
+    // ── Outside persons (external customers/people for Debts & Payments — staff only) ──
+    match /sonick_persons/{id} {
+      allow read:   if isStaff();
+      allow create: if isStaff();
+      allow update, delete: if isManager();
+    }
+
+    // ── Settings (dollar rate, etc. — admin-only, except the settlementOldBalances
+    //    field which managers may also write, since archiving orders — a manager-level
+    //    action — resets it automatically) ──────
+    match /sonick_settings/{id} {
+      allow read:  if isStaff();
+      allow write: if isAdmin() || (
+        isManager() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settlementOldBalances'])
+      );
+    }
+
+    // ── Saved export reports (named column presets for Excel/PDF export) ──
+    match /sonick_export_reports/{id} {
+      allow read:  if isStaff();
+      allow write: if isAdmin();
+    }
+  }
+}

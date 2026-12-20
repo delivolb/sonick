@@ -5,6 +5,46 @@
    =================================================== */
 
 // ===================================================
+//  FILTER OPTIONS FROM EXISTING RECORDS
+// ===================================================
+/** Rebuild a filter <select> so it lists ONLY values that actually appear in the page's
+ *  records (e.g. a driver with no orders on the Orders page is not offered). The first
+ *  "All …" option is kept. The current selection is preserved — if the selected value no
+ *  longer appears in any record it is still kept as an option so an active filter is never
+ *  silently dropped. Skips the DOM rebuild when nothing changed (cheap to call on every
+ *  filter/search keystroke).
+ *  items: [{ value, label }] in display order. */
+function syncFilterSelect(sel, allLabel, items) {
+  if (!sel) return;
+  const cur = sel.value;
+  let list = items;
+  if (cur && !list.some(i => i.value === cur)) list = [...list, { value: cur, label: cur }];
+  const sig = list.map(i => i.value + '\u0001' + i.label).join('\u0002') + '\u0003' + allLabel;
+  if (sel._optSig === sig) return;
+  sel._optSig = sig;
+  sel.innerHTML = `<option value="">${esc(allLabel)}</option>` +
+    list.map(i => `<option value="${esc(i.value)}">${esc(i.label)}</option>`).join('');
+  sel.value = cur;
+}
+
+/** Sorted unique non-empty values of `field` across records, as select items. */
+function filterItemsFromField(records, field) {
+  return [...new Set((records || []).map(r => (r[field] || '').toString().trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b))
+    .map(v => ({ value: v, label: v }));
+}
+
+/** Show only the status checkboxes whose status appears in the records (checked ones always
+ *  stay visible so they can be unticked). */
+function syncStatusChecks(checkSelector, records) {
+  const present = new Set((records || []).map(r => r.status));
+  document.querySelectorAll(checkSelector).forEach(cb => {
+    const label = cb.closest('label');
+    if (label) label.style.display = (present.has(cb.value) || cb.checked) ? '' : 'none';
+  });
+}
+
+// ===================================================
 //  DASHBOARD
 // ===================================================
 function renderHome() {
@@ -244,11 +284,9 @@ async function renderShipments() {
   const showProfit   = canSeeProfit && isProfitVisible();
   window._selectedShipIds = new Set(); // fresh row-selection state each time this page opens
 
-  // Filter dropdowns list all companies/drivers — not just ones that appear in the
-  // currently loaded shipments — so every entity is always selectable.
-  const companyNames    = companies_cache.map(c => c.name).filter(Boolean).sort();
-  const driverNames     = drivers_cache.map(d => d.name).filter(Boolean).sort();
-  const contractorNames = contractors_cache.map(c => c.name).filter(Boolean).sort();
+  // Filter dropdowns start empty and are filled by syncShipFilterOptions() from the loaded
+  // shipments — only companies/drivers/contractors/types/statuses that exist in records.
+  const companyNames = [], driverNames = [], contractorNames = [];
 
   content.innerHTML = `
   ${pageHeader(t('shipments'), [t('operations')])}
@@ -798,6 +836,19 @@ function shipSummaryLineHTML({ totalDol, totalLeb, profitLabel, profitValue, pro
   return html;
 }
 
+/** Orders page: fill the Company/Driver/Contractor/Order-type selects and the Status list with
+ *  only the values present in the loaded shipments (window._allShips). */
+function syncShipFilterOptions() {
+  const ships = window._allShips || [];
+  syncFilterSelect(document.getElementById('ship-company-filter'),    t('allCompanies'),   filterItemsFromField(ships, 'companyName'));
+  syncFilterSelect(document.getElementById('ship-driver-filter'),     t('allDrivers'),     filterItemsFromField(ships, 'driverName'));
+  syncFilterSelect(document.getElementById('ship-contractor-filter'), t('allContractors'), filterItemsFromField(ships, 'contractorName'));
+  const types = new Set(ships.map(s => s.orderType || 'Normal'));
+  syncFilterSelect(document.getElementById('ship-ordertype-filter'), t('allOrderTypes'),
+    ALL_ORDER_TYPES.filter(ot => types.has(ot)).map(ot => ({ value: ot, label: t(ORDER_TYPE_CONFIG[ot].key) })));
+  syncStatusChecks('.ship-status-check', ships);
+}
+
 function filterShipments() {
   const searchRaw  = (document.getElementById('ship-search')?.value || '').trim();
   const searchNums = searchRaw.includes(',')
@@ -813,6 +864,7 @@ function filterShipments() {
   const dateFrom   =  document.getElementById('ship-date-from')?.value          || '';
   const dateTo     =  document.getElementById('ship-date-to')?.value            || '';
 
+  syncShipFilterOptions();
   updateStatusFilterLabel(statuses);
   updateOrderEntryBars(company, driver, contractor);
 
@@ -2096,11 +2148,9 @@ async function renderArchive() {
   const canDelete   = can('canDeleteShipments');
   window._selectedArchIds = new Set(); // fresh row-selection state each time this page opens
 
-  // Same filter dropdowns as the Shipments page — list every company/driver, not just
-  // ones present in the currently loaded archive rows.
-  const companyNames    = companies_cache.map(c => c.name).filter(Boolean).sort();
-  const driverNames     = drivers_cache.map(d => d.name).filter(Boolean).sort();
-  const contractorNames = contractors_cache.map(c => c.name).filter(Boolean).sort();
+  // Filter dropdowns are filled by syncArchFilterOptions() from the archive rows being
+  // filtered — only companies/drivers/contractors/statuses that exist in those records.
+  const companyNames = [], driverNames = [], contractorNames = [];
 
   content.innerHTML = `
   ${pageHeader(t('archive'), [t('operations')])}
@@ -2219,6 +2269,16 @@ function archivedDateStr(s) {
  *  window._allArchShips is just the single currently-loaded Firestore page, so filtering
  *  narrows within that page only — EXCEPT while a search box has text, when the whole archive
  *  (see archEnsureFullData()) is filtered instead; in 'all' mode it's the entire archive. */
+/** Archive page: fill the Company/Driver/Contractor selects and the Status list with only the
+ *  values present in the archive rows the filters run on (the loaded page, or the whole
+ *  archive in Show All / whole-archive search mode). */
+function syncArchFilterOptions(ships) {
+  syncFilterSelect(document.getElementById('arch-company-filter'),    t('allCompanies'),   filterItemsFromField(ships, 'companyName'));
+  syncFilterSelect(document.getElementById('arch-driver-filter'),     t('allDrivers'),     filterItemsFromField(ships, 'driverName'));
+  syncFilterSelect(document.getElementById('arch-contractor-filter'), t('allContractors'), filterItemsFromField(ships, 'contractorName'));
+  syncStatusChecks('.arch-status-check', ships);
+}
+
 function applyArchFilters() {
   const searchRaw   = (document.getElementById('arch-search')?.value || '').trim();
   const searchNums  = searchRaw.includes(',')
@@ -2240,6 +2300,7 @@ function applyArchFilters() {
   // While a search is active and the whole archive is loaded, filter THAT (every order ever
   // archived) instead of just the one Firestore page currently on screen.
   const baseShips = archUseFullSet() ? _archFullCache.ships : (window._allArchShips || []);
+  syncArchFilterOptions(baseShips);
 
   window._filteredArchShips = baseShips.filter(s => {
     if (searchNums) {
@@ -2712,6 +2773,10 @@ function freshDebtState() {
 let _debtState   = freshDebtState();
 let _debtCache   = { key: null, rows: [], capped: false };
 let _debtLoadSeq = 0;
+// Rows of the last period-scoped (not single-party) load — the pool the Party / Party-type
+// dropdowns are built from, so they only list parties that actually have records. Kept while
+// one party is selected so the user can still switch directly to another party.
+let _debtPartyPool = [];
 
 /** Local-time YYYY-MM-DD (today() is UTC-based, which is a day off around midnight here). */
 function debtYMD(d) {
@@ -2813,12 +2878,14 @@ async function debtLoad(force) {
     const res = await debtFetchRows();
     if (seq !== _debtLoadSeq) return false;
     _debtCache = { key: res.key, rows: debtAnnotate(res.rows), capped: res.capped };
+    if (!_debtState.partyId) _debtPartyPool = _debtCache.rows;
   } catch (e) {
     if (seq !== _debtLoadSeq) return false;
     _debtCache = { key, rows: [], capped: false };
     toast(t('error') + e.message, 'error');
   }
   window._debtFlows = _debtCache.rows;   // used by the edit modal to find a record
+  renderDebtToolbar();                    // dropdowns list only values present in the loaded records
   return true;
 }
 
@@ -2881,13 +2948,27 @@ async function debtRefresh() {
 }
 
 // ===== TOOLBAR =====
+/** Parties (grouped by type) that have at least one record in the loaded pool, plus the
+ *  currently selected party so an active filter is never dropped. */
+function debtPresentParties(type) {
+  const s = _debtState;
+  const ids = new Set(_debtPartyPool.filter(f => f._ptype === type).map(f => f.entityId).filter(Boolean));
+  if (s.partyId) {
+    const selType = _debtCache.rows.find(f => f.entityId === s.partyId)?._ptype
+      || Object.keys(PAYMENT_ENTITY_TYPES).find(k => paymentEntityList(k).some(e => e.id === s.partyId));
+    if (selType === type) ids.add(s.partyId);
+  }
+  return paymentEntityList(type).filter(e => ids.has(e.id))
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+
 function debtPartyOptionsHTML() {
   const s = _debtState;
   const opt = (e) => `<option value="${esc(e.id)}" ${e.id === s.partyId ? 'selected' : ''}>${esc(e.name || '—')}</option>`;
   let html = `<option value="">${esc(t('debtAllParties'))}</option>`;
-  if (s.partyType) return html + paymentEntityList(s.partyType).map(opt).join('');
+  if (s.partyType) return html + debtPresentParties(s.partyType).map(opt).join('');
   Object.keys(PAYMENT_ENTITY_TYPES).forEach(type => {
-    const list = paymentEntityList(type);
+    const list = debtPresentParties(type);
     if (list.length) html += `<optgroup label="${esc(debtTypeLabel(type))}">${list.map(opt).join('')}</optgroup>`;
   });
   return html;
@@ -2900,8 +2981,15 @@ function renderDebtToolbar() {
   const sel = (v, cur) => v === cur ? 'selected' : '';
   const chips = DEBT_PERIODS.map(p =>
     `<button type="button" class="debt-chip ${s.period === p.id ? 'active' : ''}" onclick="setDebtPeriod('${p.id}')">${esc(t(p.key))}</button>`).join('');
-  const typeOpts = Object.keys(PAYMENT_TYPE_CONFIG).map(k => `<option value="${k}" ${sel(k, s.type)}>${esc(t(PAYMENT_TYPE_CONFIG[k].key))}</option>`).join('');
-  const ptypeOpts = Object.keys(PAYMENT_ENTITY_TYPES).map(k => `<option value="${k}" ${sel(k, s.partyType)}>${esc(debtTypeLabel(k))}</option>`).join('');
+  // Only offer values that exist in the loaded records (the selected value always stays).
+  const presentTypes  = new Set(_debtCache.rows.map(f => f.type || 'Payment'));
+  const presentPTypes = new Set(_debtPartyPool.map(f => f._ptype).filter(Boolean));
+  const hasIn  = _debtCache.rows.some(f => debtIsIn(f)) || s.direction === 'in';
+  const hasOut = _debtCache.rows.some(f => !debtIsIn(f)) || s.direction === 'out';
+  const typeOpts = Object.keys(PAYMENT_TYPE_CONFIG).filter(k => presentTypes.has(k) || k === s.type)
+    .map(k => `<option value="${k}" ${sel(k, s.type)}>${esc(t(PAYMENT_TYPE_CONFIG[k].key))}</option>`).join('');
+  const ptypeOpts = Object.keys(PAYMENT_ENTITY_TYPES).filter(k => presentPTypes.has(k) || k === s.partyType)
+    .map(k => `<option value="${k}" ${sel(k, s.partyType)}>${esc(debtTypeLabel(k))}</option>`).join('');
   const hasFilters = s.partyType || s.partyId || s.direction || s.type || s.search || s.period !== '30d';
   el.innerHTML = `
   <div class="debt-toolbar">
@@ -2919,8 +3007,8 @@ function renderDebtToolbar() {
       <select class="filter-select debt-party-select" onchange="setDebtParty(this.value)">${debtPartyOptionsHTML()}</select>
       <select class="filter-select" onchange="setDebtFilter('direction', this.value)">
         <option value="">${esc(t('debtAllDirections'))}</option>
-        <option value="in"  ${sel('in',  s.direction)}>${esc(t('dirIn'))}</option>
-        <option value="out" ${sel('out', s.direction)}>${esc(t('dirOut'))}</option>
+        ${hasIn  ? `<option value="in"  ${sel('in',  s.direction)}>${esc(t('dirIn'))}</option>`  : ''}
+        ${hasOut ? `<option value="out" ${sel('out', s.direction)}>${esc(t('dirOut'))}</option>` : ''}
       </select>
       <select class="filter-select" onchange="setDebtFilter('type', this.value)">
         <option value="">${esc(t('debtAllTypes'))}</option>${typeOpts}
