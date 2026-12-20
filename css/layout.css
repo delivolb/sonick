@@ -275,3 +275,9 @@
   min-height: 70vh; gap: 16px;
 }
 .home-blank-logo { height: 220px; object-fit: contain; opacity: 0.92; }
+/* App version label (sidebar footer + login card) */
+.app-version {
+  margin-top: 8px; text-align: center; font-size: 11px; color: var(--text-3);
+  font-family: 'JetBrains Mono', monospace; letter-spacing: .3px; direction: ltr;
+  user-select: all; opacity: .85;
+}

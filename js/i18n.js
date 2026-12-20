@@ -14,6 +14,8 @@ const TRANSLATIONS = {
     signIn: 'Sign In',
     signingIn: 'Signing in...',
     signOut: 'Sign Out',
+    versionLabel: 'Version',
+    updatedToVersion: 'Updated to version {v}',
     loginFailed: 'Login failed. Check your credentials.',
     invalidCreds: 'Incorrect email or password.',
     tooManyAttempts: 'Too many attempts. Try again later.',
@@ -666,6 +668,8 @@ const TRANSLATIONS = {
     signIn: 'تسجيل الدخول',
     signingIn: 'جارٍ الدخول...',
     signOut: 'تسجيل الخروج',
+    versionLabel: 'الإصدار',
+    updatedToVersion: 'تم التحديث إلى الإصدار {v}',
     loginFailed: 'فشل تسجيل الدخول. تحقق من بياناتك.',
     invalidCreds: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
     tooManyAttempts: 'محاولات كثيرة. حاول لاحقاً.',
@@ -1372,6 +1376,7 @@ function applyLang() {
 
   const signoutLabel = document.getElementById('signout-label');
   if (signoutLabel) signoutLabel.textContent = lang.signOut;
+  if (typeof renderAppVersion === 'function') renderAppVersion();
 
   const topbarNewShip = document.getElementById('topbar-new-ship');
   if (topbarNewShip) topbarNewShip.textContent = lang.newShipmentBtn;

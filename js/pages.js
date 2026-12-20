@@ -5,6 +5,32 @@
    =================================================== */
 
 // ===================================================
+//  APP VERSION — bump on EVERY update you deploy, and use the same number in the
+//  ?v= query strings in index.html. Shown in the sidebar and on the login screen.
+// ===================================================
+const APP_VERSION    = '2.1.0';
+const APP_BUILD_DATE = '2026-12-20';
+const APP_VERSION_KEY = 'sonick_app_version';
+
+/** Write the version into the sidebar footer + login screen. */
+function renderAppVersion() {
+  const text = `${t('versionLabel')} ${APP_VERSION} · ${APP_BUILD_DATE}`;
+  ['app-version', 'login-app-version'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = text; el.title = text; }
+  });
+}
+
+/** Once per browser per new version: show a toast confirming the update loaded. */
+function announceAppUpdate() {
+  let prev = null;
+  try { prev = localStorage.getItem(APP_VERSION_KEY); localStorage.setItem(APP_VERSION_KEY, APP_VERSION); } catch (e) { return; }
+  if (prev && prev !== APP_VERSION) {
+    setTimeout(() => toast(t('updatedToVersion').replace('{v}', APP_VERSION), 'success'), 800);
+  }
+}
+
+// ===================================================
 //  FILTER OPTIONS FROM EXISTING RECORDS
 // ===================================================
 /** Rebuild a filter <select> so it lists ONLY values that actually appear in the page's
