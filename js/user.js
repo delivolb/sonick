@@ -569,9 +569,17 @@ function openFiltersSheet() {
 }
 
 function filterSheetHTML(f) {
-  const companyNames    = companies_cache.map(c => c.name).filter(Boolean).sort();
-  const driverNames     = drivers_cache.map(d => d.name).filter(Boolean).sort();
-  const contractorNames = contractors_cache.map(c => c.name).filter(Boolean).sort();
+  // Active entities + any name present in the tab's loaded orders (so a disabled one is
+  // listed only while it still has orders) + the current selection.
+  const rows  = activeTab === 'orders' ? allOrders : allArchive;
+  const names = (cache, field, selected) => [...new Set([
+    ...cache.filter(e => e.active !== false).map(e => e.name),
+    ...rows.map(r => r[field]),
+    selected,
+  ].filter(Boolean))].sort();
+  const companyNames    = names(companies_cache,   'companyName',    f.company);
+  const driverNames     = names(drivers_cache,     'driverName',     f.driver);
+  const contractorNames = names(contractors_cache, 'contractorName', f.contractor);
 
   return `
   <div class="filter-sheet-group">

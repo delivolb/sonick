@@ -8,8 +8,8 @@
 //  APP VERSION — bump on EVERY update you deploy, and use the same number in the
 //  ?v= query strings in index.html. Shown in the sidebar and on the login screen.
 // ===================================================
-const APP_VERSION    = '2.1.0';
-const APP_BUILD_DATE = '2026-12-20';
+const APP_VERSION    = '2.1.1';
+const APP_BUILD_DATE = '2026-12-22';
 const APP_VERSION_KEY = 'sonick_app_version';
 
 /** Write the version into the sidebar footer + login screen. */
@@ -58,6 +58,14 @@ function filterItemsFromField(records, field) {
   return [...new Set((records || []).map(r => (r[field] || '').toString().trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b))
     .map(v => ({ value: v, label: v }));
+}
+
+/** Orders-page entity filters: names found in the loaded shipments PLUS every active
+ *  (not disabled) company/driver/contractor. A disabled one is therefore offered only while
+ *  it still has shipments. A missing `active` field counts as active. */
+function filterItemsWithActive(records, field, entities) {
+  const active = (entities || []).filter(e => e.active !== false).map(e => ({ [field]: e.name }));
+  return filterItemsFromField([...(records || []), ...active], field);
 }
 
 /** Show only the status checkboxes whose status appears in the records (checked ones always
@@ -862,13 +870,14 @@ function shipSummaryLineHTML({ totalDol, totalLeb, profitLabel, profitValue, pro
   return html;
 }
 
-/** Orders page: fill the Company/Driver/Contractor/Order-type selects and the Status list with
- *  only the values present in the loaded shipments (window._allShips). */
+/** Orders page: Company/Driver/Contractor list the names present in the loaded shipments plus
+ *  all active entities; Order-type and Status list only the values present in the loaded
+ *  shipments (window._allShips). */
 function syncShipFilterOptions() {
   const ships = window._allShips || [];
-  syncFilterSelect(document.getElementById('ship-company-filter'),    t('allCompanies'),   filterItemsFromField(ships, 'companyName'));
-  syncFilterSelect(document.getElementById('ship-driver-filter'),     t('allDrivers'),     filterItemsFromField(ships, 'driverName'));
-  syncFilterSelect(document.getElementById('ship-contractor-filter'), t('allContractors'), filterItemsFromField(ships, 'contractorName'));
+  syncFilterSelect(document.getElementById('ship-company-filter'),    t('allCompanies'),   filterItemsWithActive(ships, 'companyName', companies_cache));
+  syncFilterSelect(document.getElementById('ship-driver-filter'),     t('allDrivers'),     filterItemsWithActive(ships, 'driverName', drivers_cache));
+  syncFilterSelect(document.getElementById('ship-contractor-filter'), t('allContractors'), filterItemsWithActive(ships, 'contractorName', contractors_cache));
   const types = new Set(ships.map(s => s.orderType || 'Normal'));
   syncFilterSelect(document.getElementById('ship-ordertype-filter'), t('allOrderTypes'),
     ALL_ORDER_TYPES.filter(ot => types.has(ot)).map(ot => ({ value: ot, label: t(ORDER_TYPE_CONFIG[ot].key) })));
@@ -4450,6 +4459,48 @@ function toggleStatementSection(key) {
 }
 
 // ===================================================
+//  ENABLE / DISABLE (companies, contractors, drivers)
+// ===================================================
+function activeBadgeHTML(e) {
+  return e.active !== false
+    ? `<span class="badge badge-green">${t('activeLabel')}</span>`
+    : `<span class="badge badge-gray">${t('inactiveLabel')}</span>`;
+}
+
+function activeToggleBtnHTML(kind, e, withLabel) {
+  const on    = e.active !== false;
+  const label = t(on ? 'disableBtn' : 'enableBtn');
+  return `<button class="btn btn-secondary btn-sm${withLabel ? '' : ' btn-icon'}" title="${label}" onclick="toggleEntityActive('${kind}','${e.id}')">${on ? '🚫' : '✅'}${withLabel ? ' ' + label : ''}</button>`;
+}
+
+/** Flip an entity's `active` flag. Disabled entities leave the Orders-page filter lists once
+ *  they have no shipments there. For a driver with a portal login the flag also controls
+ *  sign-in, so disabling one asks for confirmation first. */
+function toggleEntityActive(kind, id) {
+  const cfg = {
+    company:    { col: 'sonick_companies',   lists: [window._companies,   companies_cache],   refresh: filterCompanies },
+    contractor: { col: 'sonick_contractors', lists: [window._contractors, contractors_cache], refresh: filterContractors },
+    driver:     { col: 'sonick_drivers',     lists: [window._drivers,     drivers_cache],     refresh: filterDrivers },
+  }[kind];
+  const matches = cfg.lists.map(l => (l || []).find(x => x.id === id)).filter(Boolean);
+  if (!matches.length) return;
+  const active = matches[0].active === false; // new value
+
+  const apply = async () => {
+    try {
+      if (db) await db.collection(cfg.col).doc(id).update({ active });
+      matches.forEach(e => { e.active = active; });
+      toast(t(active ? 'entityEnabled' : 'entityDisabled').replace('{name}', matches[0].name || ''), 'success');
+      cfg.refresh();
+    } catch (e) { toast(t('error') + e.message, 'error'); }
+  };
+
+  if (kind === 'driver' && !active && matches[0].hasPortalAccess) {
+    confirmAction(t('disableDriverConfirm'), t('disableDriverPortalNote'), apply);
+  } else apply();
+}
+
+// ===================================================
 //  COMPANIES
 // ===================================================
 async function renderCompanies() {
@@ -4470,7 +4521,7 @@ async function renderCompanies() {
     </div>
     <div class="table-scroll desktop-table">
       <table>
-        <thead><tr><th>${t('companyName')}</th><th>${t('phone')}</th><th>${t('deliveryCostCol')}</th><th>${t('actions')}</th></tr></thead>
+        <thead><tr><th>${t('companyName')}</th><th>${t('phone')}</th><th>${t('deliveryCostCol')}</th><th>${t('activeStatus')}</th><th>${t('actions')}</th></tr></thead>
         <tbody id="comp-tbody"></tbody>
       </table>
     </div>
@@ -4492,21 +4543,24 @@ function filterCompanies() {
     <td><strong>${esc(c.name||'—')}</strong></td>
     <td class="font-mono">${phoneWithFlagHTML(c.phones)}</td>
     <td class="font-mono">$${formatNum(c.deliveryCost||0)}</td>
+    <td>${activeBadgeHTML(c)}</td>
     <td><div style="display:flex;gap:4px;">
       <button class="btn btn-ghost  btn-sm btn-icon" onclick="editCompany('${c.id}')">✏️</button>
+      ${activeToggleBtnHTML('company', c)}
       <button class="btn btn-danger btn-sm btn-icon" onclick="deleteCompany('${c.id}')">🗑</button>
     </div></td>
-  </tr>`).join('') || `<tr><td colspan="4" class="table-empty"><div class="empty-icon">🏢</div><p>No companies yet</p></td></tr>`;
+  </tr>`).join('') || `<tr><td colspan="5" class="table-empty"><div class="empty-icon">🏢</div><p>No companies yet</p></td></tr>`;
 
   if (mobile) mobile.innerHTML = list.map(c => `
   <div class="mobile-card">
-    <div class="mobile-card-header"><span class="mobile-card-num">🏢 ${esc(c.name||'—')}</span></div>
+    <div class="mobile-card-header"><span class="mobile-card-num">🏢 ${esc(c.name||'—')}</span>${activeBadgeHTML(c)}</div>
     <div class="mobile-card-body">
       <div><div class="mobile-card-label">${t('phone')}</div><div class="mobile-card-value">${phoneWithFlagHTML(c.phones)}</div></div>
       <div><div class="mobile-card-label">${t('deliveryCostCol')}</div><div class="mobile-card-value">$${formatNum(c.deliveryCost||0)}</div></div>
     </div>
     <div class="mobile-card-footer">
       <button class="btn btn-ghost  btn-sm" onclick="editCompany('${c.id}')">✏️ Edit</button>
+      ${activeToggleBtnHTML('company', c, true)}
       <button class="btn btn-danger btn-sm" onclick="deleteCompany('${c.id}')">🗑 Delete</button>
     </div>
   </div>`).join('');
@@ -4571,7 +4625,7 @@ async function renderContractors() {
     </div>
     <div class="table-scroll desktop-table">
       <table>
-        <thead><tr><th>${t('contractorName')}</th><th>${t('phone')}</th><th>${t('deliveryCostCol')}</th><th>${t('actions')}</th></tr></thead>
+        <thead><tr><th>${t('contractorName')}</th><th>${t('phone')}</th><th>${t('deliveryCostCol')}</th><th>${t('activeStatus')}</th><th>${t('actions')}</th></tr></thead>
         <tbody id="contr-tbody"></tbody>
       </table>
     </div>
@@ -4593,21 +4647,24 @@ function filterContractors() {
     <td><strong>${esc(c.name||'—')}</strong></td>
     <td class="font-mono">${phoneWithFlagHTML(c.phones)}</td>
     <td class="font-mono">$${formatNum(c.deliveryCost||0)}</td>
+    <td>${activeBadgeHTML(c)}</td>
     <td><div style="display:flex;gap:4px;">
       <button class="btn btn-ghost  btn-sm btn-icon" onclick="editContractor('${c.id}')">✏️</button>
+      ${activeToggleBtnHTML('contractor', c)}
       <button class="btn btn-danger btn-sm btn-icon" onclick="deleteContractor('${c.id}')">🗑</button>
     </div></td>
-  </tr>`).join('') || `<tr><td colspan="4" class="table-empty"><div class="empty-icon">🤝</div><p>No contractors yet</p></td></tr>`;
+  </tr>`).join('') || `<tr><td colspan="5" class="table-empty"><div class="empty-icon">🤝</div><p>No contractors yet</p></td></tr>`;
 
   if (mobile) mobile.innerHTML = list.map(c => `
   <div class="mobile-card">
-    <div class="mobile-card-header"><span class="mobile-card-num">🤝 ${esc(c.name||'—')}</span></div>
+    <div class="mobile-card-header"><span class="mobile-card-num">🤝 ${esc(c.name||'—')}</span>${activeBadgeHTML(c)}</div>
     <div class="mobile-card-body">
       <div><div class="mobile-card-label">${t('phone')}</div><div class="mobile-card-value">${phoneWithFlagHTML(c.phones)}</div></div>
       <div><div class="mobile-card-label">${t('deliveryCostCol')}</div><div class="mobile-card-value">$${formatNum(c.deliveryCost||0)}</div></div>
     </div>
     <div class="mobile-card-footer">
       <button class="btn btn-ghost  btn-sm" onclick="editContractor('${c.id}')">✏️ Edit</button>
+      ${activeToggleBtnHTML('contractor', c, true)}
       <button class="btn btn-danger btn-sm" onclick="deleteContractor('${c.id}')">🗑 Delete</button>
     </div>
   </div>`).join('');
@@ -4699,6 +4756,7 @@ function filterDrivers() {
     <td>${d.hasPortalAccess ? `<span class="badge badge-blue">${t('portalStatusEnabled')}</span>` : `<span class="badge badge-gray">${t('portalStatusDisabled')}</span>`}</td>
     <td><div style="display:flex;gap:4px;">
       <button class="btn btn-ghost  btn-sm btn-icon" onclick="editDriver('${d.id}')">✏️</button>
+      ${activeToggleBtnHTML('driver', d)}
       <button class="btn btn-danger btn-sm btn-icon" onclick="deleteDriver('${d.id}')">🗑</button>
     </div></td>
   </tr>`).join('') || `<tr><td colspan="6" class="table-empty"><div class="empty-icon">🚗</div><p>No drivers yet</p></td></tr>`;
@@ -4713,6 +4771,7 @@ function filterDrivers() {
     </div>
     <div class="mobile-card-footer">
       <button class="btn btn-ghost  btn-sm" onclick="editDriver('${d.id}')">✏️ Edit</button>
+      ${activeToggleBtnHTML('driver', d, true)}
       <button class="btn btn-danger btn-sm" onclick="deleteDriver('${d.id}')">🗑 Delete</button>
     </div>
   </div>`).join('');
